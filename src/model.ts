@@ -3,6 +3,8 @@
  * groups, a note's preview. Nothing here touches Vertex, so `bun test` runs it.
  */
 
+import type {WorkspaceChange} from '@type32/vertex-plugin'
+
 /** What the navigator reads of an index entry (`ActiveWorkspaceFileIndex` has all of it). */
 export interface Item {
     uuid: string
@@ -285,55 +287,66 @@ export interface VaultData {
 }
 
 const list = (raw: unknown) => (Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string') : [])
-const record = (raw: unknown) => (typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {})
+export const record = (raw: unknown) => (typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {})
 const text = (raw: unknown) => (typeof raw === 'string' && raw ? raw : undefined)
 
-/** The data as read from a vault's file, which anyone may have written: only what fits is kept. */
-export function vaultData(raw: unknown): VaultData {
+/** Keep the original entries for edits and moves, including fields newer versions may have added. */
+export interface VaultRecord extends Omit<VaultData, 'looks' | 'sort'> {
+    looks: Record<string, unknown>
+    sort: Record<string, unknown>
+}
+
+export function vaultRecord(raw: unknown): VaultRecord {
     const data = record(raw)
+    return {shortcuts: list(data.shortcuts), pinned: list(data.pinned), looks: record(data.looks), sort: record(data.sort), deep: list(data.deep)}
+}
+
+/** The data shown in the UI, from a vault file anyone may have written: only what fits is kept. */
+export function vaultData(raw: unknown): VaultData {
+    const data = vaultRecord(raw)
     const looks: VaultData['looks'] = {}, sort: VaultData['sort'] = {}
-    for (const [key, value] of Object.entries(record(data.looks))) {
+    for (const [key, value] of Object.entries(data.looks)) {
         const look = {color: text(record(value).color), icon: text(record(value).icon)}
         if (look.color || look.icon) looks[key] = look
     }
-    for (const [key, value] of Object.entries(record(data.sort))) {
+    for (const [key, value] of Object.entries(data.sort)) {
         const by = record(value).by
         if (by === 'modified' || by === 'created' || by === 'name') sort[key] = {by, descending: record(value).descending === true}
     }
-    return {shortcuts: list(data.shortcuts), pinned: list(data.pinned), looks, sort, deep: list(data.deep)}
+    return {...data, looks, sort}
 }
 
-/** `path` after `from` (a file, or a folder with what's in it) became `to`. */
-export const movedPath = (path: string, from: string, to: string) => (path === from || path.startsWith(`${from}/`) ? to + path.slice(from.length) : path)
-/** A file's or folder's key after that; any other key as it is. */
-export const movedKey = (key: string, from: string, to: string) =>
-    (key.startsWith('file:') ? `file:${movedPath(key.slice(5), from, to)}` : key.startsWith('folder:') ? `folder:${movedPath(key.slice(7), from, to)}` : key)
-
-/**
- * The renames and moves between two readings of the index (uuid → path): a file keeps its uuid through one. What's
- * inside a moved folder goes with it and isn't listed.
- */
-export function movesBetween(before: ReadonlyMap<string, string>, now: ReadonlyMap<string, string>): { from: string, to: string }[] {
-    const moves: { from: string, to: string }[] = []
-    for (const [uuid, to] of now) {
-        const from = before.get(uuid)
-        if (from !== undefined && from !== to) moves.push({from, to})
-    }
-    // Folders before what's in them.
-    moves.sort((a, b) => a.from.length - b.from.length)
-    const kept: typeof moves = []
-    for (const move of moves) {
-        if (!kept.some(outer => move.from.startsWith(`${outer.from}/`) && movedPath(move.from, outer.from, outer.to) === move.to)) kept.push(move)
-    }
-    return kept
+export interface Moves {
+    path(original: string): string
+    key(original: string): string
 }
 
-/** The data after `from` was renamed or moved to `to`; `undefined` when it names nothing there. */
-export function renamed(data: VaultData, from: string, to: string): VaultData | undefined {
-    const key = (k: string) => movedKey(k, from, to)
-    const keys = <T>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).map(([k, v]) => [key(k), v]))
-    const next: VaultData = {
-        shortcuts: data.shortcuts.map(key), pinned: data.pinned.map(p => movedPath(p, from, to)), looks: keys(data.looks), sort: keys(data.sort), deep: data.deep.map(key),
+/** A batch names original → final paths. Look up each original once, never a previous move's destination. */
+export function movesOf(changes: readonly Pick<WorkspaceChange, 'type' | 'oldPath' | 'path'>[]): Moves | undefined {
+    let moves: Map<string, string> | undefined
+    for (const change of changes) {
+        if (change.type !== 'rename' || !change.oldPath) continue
+        moves ??= new Map()
+        moves.set(change.oldPath, change.path)
+    }
+    if (!moves) return
+    // A more specific rename wins; remembered paths no longer in the index follow their nearest moved folder.
+    function path(original: string) {
+        for (let part = original; part; part = parentOf(part)) {
+            const to = moves!.get(part)
+            if (to !== undefined) return to + original.slice(part.length)
+        }
+        return original
+    }
+    const key = (k: string) => k.startsWith('file:') ? `file:${path(k.slice(5))}` : k.startsWith('folder:') ? `folder:${path(k.slice(7))}` : k
+    return {path, key}
+}
+
+/** `undefined` when the workspace data names nothing that moved. */
+export function renamed(data: VaultRecord, {path, key}: Moves): VaultRecord | undefined {
+    const keys = (map: Record<string, unknown>) => Object.fromEntries(Object.entries(map).map(([k, v]) => [key(k), v]))
+    const next = {
+        shortcuts: data.shortcuts.map(key), pinned: data.pinned.map(path), looks: keys(data.looks), sort: keys(data.sort), deep: data.deep.map(key),
     }
     return JSON.stringify(next) === JSON.stringify(data) ? undefined : next
 }

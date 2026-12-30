@@ -1,12 +1,13 @@
 {
   "id": "navigator",
   "name": "Navigator",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A notes browser in two panes: folders, tags and properties on one side, their notes with previews on the other.",
   "icon": "i-lucide-notebook-tabs",
   "author": "CTRL Neo Studios",
   "repository": "https://github.com/CTRL-Neo-Studios/vertex-plugin-navigator",
   "apiVersion": 1,
+  "minAppVersion": "1.0.0-beta.2",
   "config": {
     "overridable": {
       "notesOnly": "workspace",

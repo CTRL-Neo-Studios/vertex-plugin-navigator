@@ -20,7 +20,7 @@ const ICONS = [
 const look = ref<Look>({...props.look})
 function set(change: Look) {
     look.value = {...look.value, ...change}
-    props.onChange(look.value)
+    props.onChange(change)
 }
 </script>
 

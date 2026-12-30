@@ -12,9 +12,28 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vertex-plugin-navigator
     steps:
       - uses: actions/checkout@v5
+        with:
+          path: vertex-plugin-navigator
+          persist-credentials: false
+      - name: Require a pinned SDK source
+        env:
+          SDK: ${{ vars.VERTEX_SDK_REVISION }}
+        run: '[[ "$SDK" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v5
+        with:
+          repository: CTRL-Neo-Studios/vertex
+          ref: ${{ vars.VERTEX_SDK_REVISION }}
+          path: vertex
+          token: ${{ secrets.VERTEX_DEPENDENCIES_TOKEN || github.token }}
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile && cd packages/vertex-plugin && bun run build
+        working-directory: vertex
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test

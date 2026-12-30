@@ -8,8 +8,10 @@ withDefaults(defineProps<{
     count?: number
     /** Whether what's under it shows; absent for a row with nothing under it. */
     open?: boolean
-    /** It's what the list shows, or the shown tab's file. */
+    /** It's what the list shows. */
     active?: boolean
+    /** A shortcut or recent row for the document being read. */
+    current?: boolean
     /** A drag would drop on it. */
     drop?: boolean
     /** A CSS colour for its icon and name. */
@@ -25,9 +27,13 @@ const emit = defineEmits<{ toggle: [] }>()
         tabindex="0"
         :aria-expanded="open"
         :aria-selected="!!active"
+        :aria-current="current ? 'page' : undefined"
         :class="[
             'tw:flex tw:shrink-0 tw:cursor-default tw:items-center tw:gap-1.5 tw:rounded-lg tw:py-1 tw:pe-2.5 tw:text-sm tw:select-none tw:outline-none tw:focus-visible:ring-1 tw:focus-visible:ring-primary',
-            drop ? 'tw:bg-primary/10 tw:ring-1 tw:ring-primary tw:ring-inset' : active ? 'tw:bg-elevated tw:text-highlighted' : 'tw:hover:bg-elevated/50',
+            // As in Files: accent is the open document, grey is what's chosen, a fainter grey is under the pointer.
+            drop ? 'tw:bg-primary/10 tw:ring-1 tw:ring-primary tw:ring-inset'
+            : current ? 'tw:bg-primary/16'
+            : active ? 'tw:bg-(--ui-text-highlighted)/10 tw:text-highlighted' : 'tw:hover:bg-(--ui-text-highlighted)/5',
         ]"
         :style="{paddingInlineStart: `${(level ?? 0) * 16 + 6}px`}"
         @keydown.enter.self="($event.currentTarget as HTMLElement).click()"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {PluginMenuItem} from '@type32/vertex-plugin'
-import {computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch} from 'vue'
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRef, useTemplateRef, watch} from 'vue'
 import {dateLabel, isNote, tagsOf, withoutExt, type Group, type Item, type SortBy} from './model'
 import {toggleKey, type Navigator} from './navigator'
 
@@ -26,25 +26,30 @@ const activeTab = computed(() => session.tabs.active())
 const sort = computed(() => nav.sort.value)
 
 // Header tools.
-const searching = ref(false)
+const searching = ref(!!nav.query.value)
 function toggleSearch() {
     searching.value = !searching.value
     if (!searching.value) nav.query.value = ''
 }
 const SORTS: SortBy[] = ['modified', 'created', 'name']
 const sortMenu = computed(() => [
-    SORTS.map(by => ({label: t(`sort.${by}`), type: 'checkbox' as const, checked: sort.value.by === by, onUpdateChecked: () => state.setSort(nav.key.value, {...sort.value, by})})),
+    SORTS.map(by => ({label: t(`sort.${by}`), type: 'checkbox' as const, checked: sort.value.by === by, onUpdateChecked: () => state.setSort(nav.key.value, {by})})),
     [true, false].map(descending => ({
         label: t(sort.value.by === 'name' ? (descending ? 'sort.za' : 'sort.az') : descending ? 'sort.newest' : 'sort.oldest'),
-        type: 'checkbox' as const, checked: sort.value.descending === descending, onUpdateChecked: () => state.setSort(nav.key.value, {...sort.value, descending}),
+        type: 'checkbox' as const, checked: sort.value.descending === descending, onUpdateChecked: () => state.setSort(nav.key.value, {descending}),
     })),
 ])
 
 // Rows: 100 at a time, more as the end comes into view; a folded group keeps its heading.
 // ponytail: every row drawn so far stays in the page; a virtual list if lists of tens of thousands get slow.
-const STEP = 100
-const limit = ref(STEP)
-watch([nav.key, nav.query], () => { limit.value = STEP })
+const position = nav.position
+const limit = toRef(position, 'limit')
+watch(nav.query, () => {
+    limit.value = 100
+    selected.value = new Set()
+    position.anchor = undefined
+    list.value?.scrollTo(0, 0)
+})
 const groupKey = (id: string) => `group:${id}`
 const shown = computed(() => {
     let room = limit.value
@@ -62,7 +67,7 @@ const shownIds = computed(() => shown.value.flatMap(group => group.items.map(ite
 const rest = computed(() => nav.groups.value.reduce((n, group) => n + (nav.folded(groupKey(group.id)) ? 0 : group.items.length), 0) > limit.value)
 const more = useTemplateRef<HTMLElement>('more')
 const observer = new IntersectionObserver(entries => {
-    if (entries.some(entry => entry.isIntersecting)) limit.value += STEP
+    if (entries.some(entry => entry.isIntersecting)) limit.value += 100
 })
 watch(more, (el, old) => {
     if (old) observer.unobserve(old)
@@ -82,16 +87,15 @@ const clamp = computed(() => CLAMP[Math.min(Math.max(Math.round(config.value.pre
 // Selection, as in a file manager: a click selects one row and opens it, Cmd or Ctrl toggles a row, Shift selects from
 // the anchor over the rows as shown.
 const selected = nav.selected
-let anchor: string | undefined
 function select(id: string, event: MouseEvent | KeyboardEvent) {
     const adding = toggleKey(event)
     if (event.shiftKey) {
-        const ids = shownIds.value, from = anchor ? ids.indexOf(anchor) : -1, to = ids.indexOf(id)
+        const ids = shownIds.value, from = position.anchor ? ids.indexOf(position.anchor) : -1, to = ids.indexOf(id)
         const range = from === -1 ? [id] : ids.slice(Math.min(from, to), Math.max(from, to) + 1)
         selected.value = new Set(adding ? [...selected.value, ...range] : range)
         return false
     }
-    anchor = id
+    position.anchor = id
     if (adding) {
         const next = new Set(selected.value)
         if (!next.delete(id)) next.add(id)
@@ -101,20 +105,26 @@ function select(id: string, event: MouseEvent | KeyboardEvent) {
     selected.value = new Set([id])
     return true
 }
-// What's gone from the list (deleted, moved away, filtered out) leaves the selection.
-watch(() => nav.listed.value, list => {
-    if (!selected.value.size) return
-    const there = new Set(list.map(item => item.uuid))
-    if ([...selected.value].some(id => !there.has(id))) selected.value = new Set([...selected.value].filter(id => there.has(id)))
-})
 /** What Paste, Duplicate and a drop made: selected, so it's seen. */
 function added(uuids: string[]) {
     if (!uuids.length) return
     selected.value = new Set(uuids)
-    anchor = uuids[0]
+    position.anchor = uuids[0]
+    reveal(uuids[0]!)
 }
-
-const list = useTemplateRef<HTMLElement>('list')
+const list = nav.list
+onMounted(() => list.value?.scrollTo(0, position.top))
+function reveal(id: string, focus = false) {
+    void nextTick(() => {
+        const row = list.value?.querySelector<HTMLElement>(`[data-id="${CSS.escape(id)}"]`)
+        row?.scrollIntoView({block: 'nearest'})
+        if (focus) row?.focus({preventScroll: true})
+    })
+}
+watch(() => position.anchor && session.index.byUuid(position.anchor), (next, old) => {
+    if (next && old && next.uuid === old.uuid && selected.value.has(next.uuid)) reveal(next.uuid)
+})
+defineExpose({focus: () => list.value?.focus()})
 const rowId = (event: Event) => (event.target as Element | null)?.closest<HTMLElement>('[data-id]')?.dataset.id
 function onRowClick(item: Item, event: MouseEvent) {
     if (select(item.uuid, event)) void session.tabs.open(item.uuid)
@@ -139,18 +149,17 @@ function onClipboard(event: ClipboardEvent, run: () => unknown) {
 function move(by: number, event: KeyboardEvent) {
     const ids = shownIds.value
     if (!ids.length) return
-    const at = anchor ? ids.indexOf(anchor) : -1
+    const current = rowId(event) ?? position.anchor
+    const at = current ? ids.indexOf(current) : -1
     const id = ids[Math.min(Math.max(at + by, 0), ids.length - 1)]!
-    // Shift extends from where the selection started; without it the row is the selection.
     if (event.shiftKey) {
-        const start = anchor
+        position.anchor ??= current ?? id
         select(id, event)
-        anchor = start
     } else {
         selected.value = new Set([id])
-        anchor = id
+        position.anchor = id
     }
-    void nextTick(() => list.value?.querySelector(`[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({block: 'nearest'}))
+    reveal(id, true)
 }
 function onKeydown(event: KeyboardEvent) {
     const key = event.key.toLowerCase(), mod = toggleKey(event)
@@ -160,8 +169,12 @@ function onKeydown(event: KeyboardEvent) {
     }
     if (event.key === 'ArrowDown') act(() => move(1, event))
     else if (event.key === 'ArrowUp') act(() => move(-1, event))
-    else if (event.key === 'Enter' && anchor && selected.value.has(anchor)) act(() => session.tabs.open(anchor!))
-    else if (event.key === 'Escape' && selected.value.size) selected.value = new Set()
+    else if (event.key === 'Enter' && (rowId(event) || (event.target === list.value && position.anchor && selected.value.has(position.anchor)))) act(() => session.tabs.open(rowId(event) ?? position.anchor!))
+    else if (event.key === 'Escape' && selected.value.size) {
+        selected.value = new Set()
+        position.anchor = undefined
+    }
+    else if (event.key === 'Escape' && props.back) act(() => emit('back'))
     else if (mod && key === 'a') act(() => { selected.value = new Set(shownIds.value) })
     else if (mod && key === 'c' && selected.value.size) act(() => clipboardOnce(() => files.copy([...selected.value])))
     else if (mod && key === 'v') act(() => clipboardOnce(paste))
@@ -177,7 +190,7 @@ function onContextMenu(event: MouseEvent) {
     const id = rowId(event)
     if (!id || !selected.value.has(id)) {
         selected.value = new Set(id ? [id] : [])
-        anchor = id
+        position.anchor = id
     }
     menuRow.value = id
 }
@@ -193,12 +206,12 @@ function onDragStart(event: DragEvent) {
     if (!id) return
     if (!selected.value.has(id)) {
         selected.value = new Set([id])
-        anchor = id
+        position.anchor = id
     }
     nav.dragStart(event, [...selected.value], (event.target as Element).closest('[data-id]')?.querySelector('[data-grab]') ?? null)
 }
 function onDragLeave(event: DragEvent) {
-    if (!(event.currentTarget as Element).contains(event.relatedTarget as Node | null)) nav.dropAt.value = undefined
+    if (!(event.currentTarget as Element).contains(event.relatedTarget as Node | null)) nav.endDrag()
 }
 const dropping = computed(() => nav.dropAt.value === nav.key.value)
 
@@ -208,30 +221,32 @@ const button = {variant: 'ghost', color: 'neutral', size: 'xs'} as const
 
 <template>
     <div class="tw:flex tw:h-full tw:min-w-0 tw:flex-col">
-        <div class="tw:flex tw:shrink-0 tw:items-center tw:gap-0.5 tw:border-b tw:border-default tw:px-2 tw:py-1.5">
+        <div class="tw:flex tw:shrink-0 tw:flex-wrap tw:items-center tw:gap-0.5 tw:px-2 tw:py-1.5">
             <UTooltip v-if="back" :text="t('back')">
                 <UButton v-bind="button" icon="i-lucide-chevron-left" :aria-label="t('back')" @click="emit('back')"/>
             </UTooltip>
             <UIcon :name="nav.iconOf(chosen)" class="tw:ms-1 tw:size-4 tw:shrink-0" :style="{color: lookColor}"/>
-            <span class="tw:min-w-0 tw:flex-1 tw:truncate tw:ps-1 tw:text-sm tw:font-medium" :style="{color: lookColor}">{{ nav.nameOf(chosen) }}</span>
-            <UTooltip :text="t('search')">
-                <UButton v-bind="button" icon="i-lucide-search" :variant="searching ? 'soft' : 'ghost'" :aria-label="t('search')" :aria-pressed="searching" @click="toggleSearch"/>
-            </UTooltip>
-            <UTooltip v-if="chosen.kind === 'folder'" :text="t('deep')">
-                <UButton
-                    v-bind="button" icon="i-lucide-layers" :variant="nav.deep.value ? 'soft' : 'ghost'" :color="nav.deep.value ? 'primary' : 'neutral'"
-                    :aria-label="t('deep')" :aria-pressed="nav.deep.value" @click="state.setDeep(nav.key.value, !nav.deep.value)"
-                />
-            </UTooltip>
-            <UDropdownMenu :items="sortMenu" size="sm">
-                <UButton v-bind="button" icon="i-lucide-arrow-down-wide-narrow" :aria-label="t('sort.title')"/>
-            </UDropdownMenu>
-            <UTooltip v-if="chosen.kind !== 'property' && !(chosen.kind === 'tag' && !chosen.tag)" :text="t('menu.look')">
-                <UButton v-bind="button" icon="i-lucide-palette" :aria-label="t('menu.look')" @click="state.editLook(nav.key.value, nav.nameOf(chosen))"/>
-            </UTooltip>
-            <UDropdownMenu v-if="chosen.kind === 'folder'" :items="nav.newItems.value" size="sm">
-                <UButton v-bind="button" icon="i-lucide-square-pen" :aria-label="t('new')"/>
-            </UDropdownMenu>
+            <span class="tw:min-w-0 tw:grow tw:basis-16 tw:truncate tw:ps-1 tw:text-sm tw:font-medium" :style="{color: lookColor}">{{ nav.nameOf(chosen) }}</span>
+            <div class="tw:ms-auto tw:flex tw:flex-wrap tw:gap-0.5">
+                <UTooltip :text="t('search')">
+                    <UButton v-bind="button" icon="i-lucide-search" :variant="searching ? 'soft' : 'ghost'" :aria-label="t('search')" :aria-pressed="searching" @click="toggleSearch"/>
+                </UTooltip>
+                <UTooltip v-if="chosen.kind === 'folder'" :text="t('deep')">
+                    <UButton
+                        v-bind="button" icon="i-lucide-layers" :variant="nav.deep.value ? 'soft' : 'ghost'" :color="nav.deep.value ? 'primary' : 'neutral'"
+                        :aria-label="t('deep')" :aria-pressed="nav.deep.value" @click="state.setDeep(nav.key.value)"
+                    />
+                </UTooltip>
+                <UDropdownMenu :items="sortMenu" size="sm">
+                    <UButton v-bind="button" icon="i-lucide-arrow-down-wide-narrow" :aria-label="t('sort.title')"/>
+                </UDropdownMenu>
+                <UTooltip v-if="chosen.kind !== 'property' && !(chosen.kind === 'tag' && !chosen.tag)" :text="t('menu.look')">
+                    <UButton v-bind="button" icon="i-lucide-palette" :aria-label="t('menu.look')" @click="state.editLook(nav.key.value, nav.nameOf(chosen))"/>
+                </UTooltip>
+                <UDropdownMenu v-if="chosen.kind === 'folder'" :items="nav.newItems.value" size="sm">
+                    <UButton v-bind="button" icon="i-lucide-square-pen" :aria-label="t('new')"/>
+                </UDropdownMenu>
+            </div>
         </div>
         <div v-if="searching" class="tw:shrink-0 tw:px-2 tw:pt-2">
             <UInput v-model="nav.query.value" autofocus icon="i-lucide-search" size="sm" class="tw:w-full" :placeholder="t('searchPlaceholder')" @keydown.esc="toggleSearch"/>
@@ -240,8 +255,10 @@ const button = {variant: 'ghost', color: 'neutral', size: 'xs'} as const
         <UContextMenu :items="menu" size="sm">
             <div
                 ref="list"
+                data-part="navigator-list" role="listbox" aria-multiselectable="true" :aria-label="nav.nameOf(chosen)"
                 tabindex="0"
-                :class="['tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:p-2 tw:outline-none', dropping && 'tw:bg-primary/5 tw:ring-1 tw:ring-primary tw:ring-inset']"
+                @scroll="position.top = ($event.target as HTMLElement).scrollTop"
+                :class="['tw:panel-scroll tw:fade-edges tw:min-h-0 tw:flex-1 tw:overflow-y-auto tw:py-2 tw:outline-none', dropping && 'tw:bg-primary/5 tw:ring-1 tw:ring-primary tw:ring-inset']"
                 @click="onBlankClick"
                 @keydown="onKeydown"
                 @contextmenu.capture="onContextMenu"
@@ -256,7 +273,7 @@ const button = {variant: 'ghost', color: 'neutral', size: 'xs'} as const
                     <button
                         v-if="group.id !== 'all'"
                         type="button"
-                        class="tw:flex tw:w-full tw:items-center tw:border-b tw:border-default tw:px-1 tw:pt-3 tw:pb-1 tw:text-xs tw:font-medium tw:text-muted tw:hover:text-default"
+                        class="tw:flex tw:w-full tw:items-center tw:px-3 tw:pt-3 tw:pb-1 tw:text-xs tw:font-medium tw:text-muted tw:hover:text-default"
                         :aria-expanded="!group.folded"
                         @click.stop="nav.toggleFold(groupKey(group.id))"
                     >
@@ -268,12 +285,17 @@ const button = {variant: 'ghost', color: 'neutral', size: 'xs'} as const
                         <div
                             v-for="item in group.items" :key="item.uuid"
                             :data-id="item.uuid"
+                            role="option" tabindex="-1"
+                            :aria-current="item.uuid === activeTab ? 'page' : undefined"
                             draggable="true"
                             :aria-selected="selected.has(item.uuid)"
                             :class="[
                                 'tw:flex tw:min-w-0 tw:cursor-default tw:gap-2 tw:rounded-xl tw:px-3 tw:py-2 tw:select-none',
-                                grid ? 'tw:flex-col tw:border tw:border-default' : '',
-                                selected.has(item.uuid) ? 'tw:bg-primary/20' : item.uuid === activeTab ? 'tw:bg-elevated' : 'tw:hover:bg-elevated/50',
+                                grid ? 'tw:flex-col' : '',
+                                'tw:focus-visible:outline-primary tw:focus-visible:outline-2 tw:focus-visible:-outline-offset-2',
+                                item.uuid === activeTab ? (selected.size > 1 && selected.has(item.uuid) ? 'tw:bg-primary/32' : 'tw:bg-primary/16')
+                                : selected.has(item.uuid) ? 'tw:bg-(--ui-text-highlighted)/10'
+                                : [grid && 'tw:bg-(--ui-text-highlighted)/3', 'tw:hover:bg-(--ui-text-highlighted)/5'],
                             ]"
                             @click.stop="onRowClick(item, $event)"
                         >
@@ -284,13 +306,13 @@ const button = {variant: 'ghost', color: 'neutral', size: 'xs'} as const
                             <div class="tw:flex tw:min-w-0 tw:flex-1 tw:flex-col tw:gap-0.5">
                                 <span data-grab class="tw:flex tw:min-w-0 tw:items-center tw:gap-1.5 tw:text-sm tw:font-medium" :style="{color: nav.look(`file:${item.relativePath}`).color}">
                                     <UIcon v-if="!isNote(item) || nav.fileIcon(item) !== 'i-lucide-file-text'" :name="nav.fileIcon(item)" class="tw:size-4 tw:shrink-0"/>
-                                    <span :class="['tw:truncate', item.uuid === activeTab && 'tw:text-primary']">{{ isNote(item) ? withoutExt(item.fileName) : item.fileName }}</span>
+                                    <span class="tw:truncate">{{ isNote(item) ? withoutExt(item.fileName) : item.fileName }}</span>
                                 </span>
                                 <span v-if="clamp && isNote(item) && state.preview(item)" :class="['tw:text-xs tw:text-muted', clamp]">{{ state.preview(item) }}</span>
                                 <span v-if="config.showTags && tagsOf(item).length" class="tw:flex tw:gap-1 tw:overflow-hidden tw:py-0.5">
                                     <UBadge
                                         v-for="tag in tagsOf(item)" :key="tag"
-                                        :label="tag" size="sm" variant="subtle" color="primary" class="tw:shrink-0 tw:cursor-pointer tw:rounded-full"
+                                        :label="tag" size="sm" variant="soft" color="primary" class="tw:shrink-0 tw:cursor-pointer tw:rounded-full"
                                         :style="{color: nav.look(`tag:${tag}`).color}"
                                         @click.stop="nav.choose({kind: 'tag', tag})"
                                     />

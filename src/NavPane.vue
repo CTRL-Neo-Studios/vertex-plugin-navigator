@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type {PluginMenuItem, UITreeNode} from '@type32/vertex-plugin'
-import {computed, shallowRef} from 'vue'
+import {computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef, watch} from 'vue'
 import {chosenOf, keyOf, toggled, withoutExt, type Chosen, type TagNode} from './model'
 import NavRow from './NavRow.vue'
 import type {Navigator} from './navigator'
@@ -103,17 +103,27 @@ function openLater(uuid: string | undefined) {
 }
 function onDragOver(event: DragEvent) {
     const target = targetOf(event)
-    openLater(target?.kind === 'folder' ? rowOf(event)?.dataset.uuid : undefined)
     nav.dragOver(event, target)
+    openLater(nav.dropAt.value && target?.kind === 'folder' ? rowOf(event)?.dataset.uuid : undefined)
 }
 function onDragLeave(event: DragEvent) {
     if ((event.currentTarget as Element).contains(event.relatedTarget as Node | null)) return
     openLater(undefined)
-    nav.dropAt.value = undefined
+    nav.endDrag()
 }
 function onDrop(event: DragEvent) {
     openLater(undefined)
     void nav.drop(event, targetOf(event))
+}
+const tree = useTemplateRef<HTMLElement>('tree')
+onMounted(() => tree.value?.scrollTo(0, nav.position.treeTop))
+onBeforeUnmount(() => openLater(undefined))
+watch(nav.mode, mode => { if (!mode) openLater(undefined) })
+function onKeydown(event: KeyboardEvent) {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        void (event.shiftKey ? session.files.redo() : session.files.undo())
+    }
 }
 </script>
 
@@ -121,7 +131,10 @@ function onDrop(event: DragEvent) {
     <UContextMenu :items="menu" size="sm">
         <div
             role="tree"
-            class="tw:no-scrollbar tw:flex tw:h-full tw:flex-col tw:gap-0.5 tw:overflow-y-auto tw:p-2"
+            ref="tree"
+            @scroll="nav.position.treeTop = ($event.target as HTMLElement).scrollTop"
+            @keydown="onKeydown"
+            class="tw:panel-scroll tw:fade-edges tw:flex tw:h-full tw:flex-col tw:gap-0.5 tw:overflow-y-auto tw:py-2"
             @contextmenu.capture="onContextMenu"
             @dragstart="onDragStart"
             @dragover="onDragOver"
@@ -137,7 +150,8 @@ function onDrop(event: DragEvent) {
                     v-for="shortcut in shortcuts" :key="shortcut.key"
                     :data-key="shortcut.key" :data-uuid="shortcut.uuid" :draggable="!!shortcut.uuid"
                     :label="shortcut.label" :icon="shortcut.icon" :color="shortcut.color" :level="1"
-                    :active="shortcut.chosen ? isChosen(shortcut.key) : shortcut.uuid === activeTab"
+                    :active="!!shortcut.chosen && isChosen(shortcut.key)"
+                    :current="!shortcut.chosen && shortcut.uuid === activeTab"
                     :drop="nav.dropAt.value === shortcut.key"
                     @click="openShortcut(shortcut)"
                 />
@@ -152,7 +166,7 @@ function onDrop(event: DragEvent) {
                     v-for="file in recent" :key="file!.uuid"
                     :data-key="`file:${file!.relativePath}`" :data-uuid="file!.uuid" draggable="true"
                     :label="withoutExt(file!.fileName)" :icon="nav.fileIcon(file!)" :color="nav.look(`file:${file!.relativePath}`).color" :level="1"
-                    :active="file!.uuid === activeTab"
+                    :current="file!.uuid === activeTab"
                     @click="session.tabs.open(file!.uuid)"
                 />
             </template>

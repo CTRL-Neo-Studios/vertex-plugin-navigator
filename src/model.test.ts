@@ -1,6 +1,6 @@
 import {expect, test} from 'bun:test'
 import {
-    chosenOf, dateLabel, DEFAULT_SORT, folderCounts, groupItems, keyOf, listFor, matches, movesBetween, previewOf, propertyTree, pushRecent, renamed,
+    chosenOf, dateLabel, DEFAULT_SORT, folderCounts, groupItems, keyOf, listFor, matches, movesOf, previewOf, propertyTree, pushRecent, renamed,
     sortItems, tagTree, tagsOf, vaultData, type Chosen, type Item,
 } from './model'
 
@@ -136,25 +136,31 @@ test('the vault\'s data keeps only what fits', () => {
     })
 })
 
+const move = (oldPath: string, path: string) => ({type: 'rename' as const, oldPath, path})
+
 test('the data follows a rename', () => {
     const data = vaultData({
         shortcuts: ['file:Games/Rules.md', 'folder:Games', 'tag:games', 'folder:Gamesmanship'], pinned: ['Games/101/Note 2.md', 'Old.md'],
         looks: {'folder:Games/101': {color: 'red'}, 'tag:games': {color: 'blue'}}, sort: {'folder:Games': {by: 'name', descending: true}}, deep: ['folder:Games'],
     })
-    expect(renamed(data, 'Games', 'Play/Games')).toEqual({
+    expect(renamed(data, movesOf([move('Games', 'Play/Games')])!)).toEqual({
         shortcuts: ['file:Play/Games/Rules.md', 'folder:Play/Games', 'tag:games', 'folder:Gamesmanship'], pinned: ['Play/Games/101/Note 2.md', 'Old.md'],
         looks: {'folder:Play/Games/101': {color: 'red', icon: undefined}, 'tag:games': {color: 'blue', icon: undefined}},
         sort: {'folder:Play/Games': {by: 'name', descending: true}}, deep: ['folder:Play/Games'],
     })
-    expect(renamed(data, 'Old.md', 'New.md')!.pinned).toEqual(['Games/101/Note 2.md', 'New.md'])
-    expect(renamed(data, 'Elsewhere', 'There')).toBeUndefined()
+    expect(renamed(data, movesOf([move('Old.md', 'New.md')])!)!.pinned).toEqual(['Games/101/Note 2.md', 'New.md'])
+    expect(renamed(data, movesOf([move('Elsewhere', 'There')])!)).toBeUndefined()
 })
 
-test('a uuid whose path changed has moved; a folder takes what\'s in it', () => {
-    const before = new Map([['f', 'Games'], ['a', 'Games/a.md'], ['b', 'Games/101/b.md'], ['c', 'c.md'], ['gone', 'x.md']])
-    const now = new Map([['f', 'Play'], ['a', 'Play/a.md'], ['b', 'Play/101/b.md'], ['c', 'Play/c.md'], ['new', 'y.md']])
-    expect(movesBetween(before, now)).toEqual([{from: 'c.md', to: 'Play/c.md'}, {from: 'Games', to: 'Play'}])
-    expect(movesBetween(now, now)).toEqual([])
+test('overlapping moves map original paths only once, including an independently renamed descendant', () => {
+    const moves = movesOf([
+        move('A', 'B'), move('A/Sub', 'B/Sub'), move('A/Sub/a.md', 'B/Sub/b.md'), move('B', 'C'),
+    ])!
+    expect(moves.key('folder:A/Sub')).toBe('folder:B/Sub')
+    expect(moves.key('tag:A/Sub')).toBe('tag:A/Sub')
+    expect(renamed(vaultData({pinned: ['A/Sub/a.md', 'A/plain.md', 'B/x.md']}), moves)?.pinned)
+        .toEqual(['B/Sub/b.md', 'B/plain.md', 'C/x.md'])
+    expect(movesOf([{type: 'modify', path: 'B/plain.md'}])).toBeUndefined()
 })
 
 test('recent files: the newest first, each once', () => {

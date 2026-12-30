@@ -16,12 +16,12 @@ export default definePlugin<Config>({
             defaultArea: 'left',
             tab: true,
             when: ({isWorkspace}) => isWorkspace,
-            component: async () => (props: PanelViewProps) => (current.value ? h(Navigator, {...props, state: current.value}) : null),
+            component: async () => (props: PanelViewProps) => (current.value ? h(Navigator, {...props, key: current.value.instance, state: current.value}) : null),
         })
 
-        ctx.onSession(session => {
+        ctx.onSession((session, lifetime) => {
             if (!session.session.workspaceSession) return
-            const state = createState(ctx, session)
+            const state = createState(ctx, session, lifetime)
             // Pin, Add to shortcuts, Colour and icon: in the kernel's file menu, so the navigator's rows and Files' have them.
             ctx.files.menuItem({id: 'navigator', items: ({files}) => state.fileMenu(files)})
             ctx.commands.register({
