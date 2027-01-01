@@ -49,7 +49,7 @@ watchEffect(() => {
 
 <template>
     <!-- The panel has padding of its own; a tab's page has none. -->
-    <div ref="root" data-part="navigator" :data-drop="nav.mode.value" :class="['tw:relative tw:flex tw:h-full tw:min-h-0 tw:w-full tw:min-w-0 tw:gap-2', placement === 'tab' && 'tw:px-2']">
+    <div ref="root" data-part="navigator" data-flow :data-flow-from="nav.pane.value === 'list' ? 'right' : 'left'" :data-drop="nav.mode.value" :class="['tw:relative tw:flex tw:h-full tw:min-h-0 tw:w-full tw:min-w-0 tw:gap-2', placement === 'tab' && 'tw:px-2']">
         <!-- Kept while the list shows alone, so its scroll stays. An element of its own: the pane's root is a menu, which has none. -->
         <div v-show="dual || nav.pane.value === 'nav'" :class="['tw:min-h-0', dual ? 'tw:w-64 tw:shrink-0 tw:[--panel-gutter:0px]' : 'tw:w-full']">
             <NavPane :nav="nav"/>
